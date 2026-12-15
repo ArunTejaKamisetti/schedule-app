@@ -15,6 +15,15 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
   const supabase = createServiceClient()
+
+  // Cleanup-only mode: no sheet fetch, no diff — just drop rows the latest sync of each source
+  // did not re-stamp. This is the escape hatch for a reconcile that ran out of budget or failed,
+  // which the normal path cannot retry (an unchanged sheet takes the no-op path below and never
+  // reaches the reconcile).
+  if (req.nextUrl.searchParams.get('reconcile')) {
+    return NextResponse.json({ ok: true, mode: 'reconcile', sources: await reconcileAll(supabase) })
+  }
+
   const results: Record<string, unknown>[] = []
 
   // Each configured sheet (year/section) syncs independently and scoped by source_key, so a
@@ -42,6 +51,64 @@ export async function POST(req: NextRequest) {
   return NextResponse.json({ ok: true, sources: results })
 }
 
+export interface ReconcileResult { deleted: number; done: boolean }
+
+// Delete a source's rows older than `cutoff`, in chunks.
+//
+// Chunked, and its errors are CHECKED, because of how this failed in production: `attendance`
+// and `notes` are keyed PRIMARY KEY (user_id, course_id) with no index leading on course_id, so
+// every cascading delete of a course row sequentially scans both tables. One unchunked DELETE of
+// a whole term's ~2800 rows therefore overran the statement timeout — and because the old code
+// ignored the delete's error, the sync reported success while prod silently kept BOTH terms,
+// leaving last term's courses in the elective picker. Deleting by explicit id in small batches
+// keeps each statement well inside the timeout.
+//
+// `budgetMs` leaves room under the route's maxDuration; a run that stops early returns
+// done:false, and POST /api/sync?reconcile=1 finishes the job.
+export async function deleteStale(
+  supabase: SB, sourceKey: string, cutoff: string, budgetMs = 25_000
+): Promise<ReconcileResult> {
+  const CHUNK = 200
+  const startedAt = Date.now()
+  let deleted = 0
+  for (;;) {
+    const { data: stale, error } = await supabase
+      .from('courses').select('id')
+      .eq('source_key', sourceKey).lt('last_synced_at', cutoff).limit(CHUNK)
+    if (error) throw new Error(`reconcile select (${sourceKey}): ${error.message}`)
+    if (!stale || stale.length === 0) return { deleted, done: true }
+
+    const ids = (stale as { id: string }[]).map((r) => r.id)
+    const { error: delError } = await supabase.from('courses').delete().in('id', ids)
+    if (delError) throw new Error(`reconcile delete (${sourceKey}): ${delError.message}`)
+    deleted += ids.length
+
+    if (Date.now() - startedAt > budgetMs) return { deleted, done: false }
+  }
+}
+
+// Stand-alone reconcile for every source: drop whatever the latest sync of that source did not
+// re-stamp. Idempotent and safe to re-run — with a single generation present it deletes nothing,
+// because the cutoff IS that generation's timestamp.
+async function reconcileAll(supabase: SB) {
+  const out: Record<string, unknown>[] = []
+  for (const source of SHEET_SOURCES) {
+    if (!source.sheetId) continue
+    const { data: newest } = await supabase
+      .from('courses').select('last_synced_at')
+      .eq('source_key', source.key)
+      .order('last_synced_at', { ascending: false }).limit(1).maybeSingle()
+    const cutoff = (newest as { last_synced_at?: string } | null)?.last_synced_at
+    if (!cutoff) { out.push({ key: source.key, skipped: 'no rows' }); continue }
+    try {
+      out.push({ key: source.key, cutoff, ...(await deleteStale(supabase, source.key, cutoff)) })
+    } catch (e) {
+      out.push({ key: source.key, cutoff, error: e instanceof Error ? e.message : String(e) })
+    }
+  }
+  return out
+}
+
 async function syncOneSource(supabase: SB, source: SheetSource) {
   const newData = await fetchBothSheetTabsWithFormatting(source)
   const detailsMap = parseCourseDetails(newData.sheet2, source.layout)
@@ -55,6 +122,7 @@ async function syncOneSource(supabase: SB, source: SheetSource) {
 
   const diff = diffSheetData(previousSnapshot, newData)
   const syncStartedAt = new Date().toISOString()
+  let reconciled: ReconcileResult = { deleted: 0, done: true }
 
   // Fast no-op path: once we have a baseline, most runs (especially at a 30-min cadence) find the
   // sheet unchanged. Skip the heavy tail — writing a fresh full raw_snapshot to sync_log, pruning
@@ -127,7 +195,7 @@ async function syncOneSource(supabase: SB, source: SheetSource) {
     if (upsertError) throw new Error(`Upsert failed (${source.key}): ${upsertError.message}`)
 
     // Reconcile stale rows — scoped to THIS source so it never touches other years.
-    await supabase.from('courses').delete().eq('source_key', source.key).lt('last_synced_at', syncStartedAt)
+    reconciled = await deleteStale(supabase, source.key, syncStartedAt)
   }
 
   // Change-highlight metadata (UPDATE, parallel chunks, scoped to this source).
@@ -169,7 +237,10 @@ async function syncOneSource(supabase: SB, source: SheetSource) {
     }
   }
 
-  return { added: diff.added.length, modified: diff.upserts.length - diff.added.length, removed: diff.removed.length, changes: diff.changes.length }
+  return {
+    added: diff.added.length, modified: diff.upserts.length - diff.added.length,
+    removed: diff.removed.length, changes: diff.changes.length, reconciled,
+  }
 }
 
 // Allow GET for manual trigger from browser (admin only)
