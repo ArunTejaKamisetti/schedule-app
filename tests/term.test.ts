@@ -6,18 +6,30 @@ import { TERM_START, TERM_END, TERM_DATES, localISO } from '@/lib/term'
 // which derives its week from today's date — has already moved on. That is exactly the bug these
 // tests exist to catch, so they pin the window to the term the sheet actually carries.
 describe('term window', () => {
-  it('covers Term V: registration weekend through the last end-term day', () => {
-    expect(TERM_START).toBe('2026-09-04')
-    expect(TERM_END).toBe('2026-12-03')
+  it('covers Term VI: registration weekend through the last end-term day', () => {
+    expect(TERM_START).toBe('2026-12-29')
+    expect(TERM_END).toBe('2027-03-19')
   })
 
-  it('spans the dates the Term V sheet actually carries', () => {
-    // First teaching day and last examination day, as parsed from the live sheet.
-    expect(TERM_DATES).toContain('2026-09-07')
-    expect(TERM_DATES).toContain('2026-12-03')
-    // Term IV is over — none of its dates may still be selectable.
+  it('spans the dates the Term VI sheet actually carries', () => {
+    // First and last dated rows, as parsed from the live sheet.
+    expect(TERM_DATES).toContain('2026-12-30')
+    expect(TERM_DATES).toContain('2027-03-19')
+    // The sheet banners the end-term examination from here.
+    expect(TERM_DATES).toContain('2027-03-14')
+    // Term V is over — none of its dates may still be selectable.
+    expect(TERM_DATES).not.toContain('2026-12-03')
+    expect(TERM_DATES).not.toContain('2026-09-04')
     expect(TERM_DATES).not.toContain('2026-08-31')
-    expect(TERM_DATES).not.toContain('2026-06-08')
+  })
+
+  // Term VI is the first term to straddle the new year. A window built by naive string or
+  // day-of-year arithmetic breaks precisely here, so the crossing gets its own assertions.
+  it('crosses the new year without a gap', () => {
+    expect(TERM_DATES).toContain('2026-12-31')
+    expect(TERM_DATES).toContain('2027-01-01')
+    expect(TERM_DATES.indexOf('2027-01-01')).toBe(TERM_DATES.indexOf('2026-12-31') + 1)
+    expect(TERM_START.slice(0, 4)).not.toBe(TERM_END.slice(0, 4))
   })
 
   it('is a contiguous, ordered, duplicate-free run of days', () => {
@@ -40,10 +52,10 @@ describe('term window', () => {
   })
 
   it('localISO reads the LOCAL date, not the UTC one', () => {
-    // 23:30 local on 7 Sep is already 8 Sep in UTC for IST — toISOString() would report the wrong
-    // day for every evening class.
-    expect(localISO(new Date(2026, 8, 7, 23, 30))).toBe('2026-09-07')
-    expect(localISO(new Date(2026, 8, 7, 0, 30))).toBe('2026-09-07')
-    expect(localISO(new Date(2026, 11, 3))).toBe('2026-12-03')
+    // 23:30 local on 30 Dec is already 31 Dec in UTC for IST — toISOString() would report the
+    // wrong day for every evening class.
+    expect(localISO(new Date(2026, 11, 30, 23, 30))).toBe('2026-12-30')
+    expect(localISO(new Date(2026, 11, 30, 0, 30))).toBe('2026-12-30')
+    expect(localISO(new Date(2027, 2, 19))).toBe('2027-03-19')
   })
 })

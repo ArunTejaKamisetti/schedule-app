@@ -3,10 +3,10 @@ import type { CellFormat, RawSheetData, SheetMerge } from './types'
 import type { SheetSource } from './sheets-config'
 
 const SHEET_ID = process.env.GOOGLE_SHEET_ID!
-const SCHEDULE_TAB = 'Term V Schedule'
+const SCHEDULE_TAB = 'Term VI Schedule'
 const DETAILS_TAB = 'Course Details'
 
-// ─── Area map (Term V catalog — PGP 29 / FIN 06 / LSM 06, AY 2026-27) ─────────
+// ─── Area map (Term VI catalog — PGP 29 / FIN 06 / LSM 06, AY 2026-27) ───────
 // Keyed by BASE abbreviation (the -A/-B section suffix is stripped by getBaseAbbr).
 // The Course Details tab carries no area column, so these are assigned by course subject.
 // FIN/LSM core & elective courses are NOT listed here — getArea routes them by their
@@ -15,23 +15,23 @@ const DETAILS_TAB = 'Course Details'
 // NB: the key `SM` is the COURSE Strategic Marketing (→ MM area), not the SM area.
 export const AREA_MAP: Record<string, string> = {
   // ECO
-  GT: 'ECO',
+  BG: 'ECO', PPA: 'ECO',
   // OBHR
-  MEIW: 'OBHR', NWE: 'OBHR',
+  STA: 'OBHR', CCC: 'OBHR', T3: 'OBHR',
   // FAC
-  ER: 'FAC', SCF: 'FAC', IF: 'FAC', FRA: 'FAC', MACR: 'FAC', FMA: 'FAC',
+  ECA: 'FAC',
   // HLAM
-  WTKY: 'HLAM', UPP: 'HLAM', FS: 'HLAM', MMC: 'HLAM', MME: 'HLAM',
+  MME: 'HLAM', DPI: 'HLAM', TDG: 'HLAM',
   // Term IV leftover: the admin types the venue into the YMHC cell, handled by isYmhcVenue.
   YMHC: 'HLAM',
   // IS
-  DVT: 'IS', ECOM: 'IS', AIB: 'IS',
+  RAI: 'IS',
   // DSOM
-  SCM: 'DSOM', SA: 'DSOM', LS: 'DSOM', DAR: 'DSOM', PM: 'DSOM',
+  SS: 'DSOM', DAR: 'DSOM',
   // MM
-  IMC: 'MM', CB: 'MM', SDM: 'MM', MOS: 'MM', AMMR: 'MM', SM: 'MM',
+  PPBM: 'MM', SM: 'MM',
   // SM
-  BS: 'SM', MAJVCG: 'SM', CSL: 'SM', SI: 'SM', MFB: 'SM', SIAT: 'SM', SGC: 'SM',
+  CSGP: 'SM', ENV: 'SM', AIS: 'SM',
 }
 
 export interface CourseDetail {
@@ -77,7 +77,7 @@ export function getBaseAbbr(code: string): string {
 
 // Schedule (Sheet 1) abbreviation → Course Details (Sheet 2) abbreviation, where the
 // two sheets disagree. We keep the Sheet-1 code for display but enrich from the Sheet-2 row.
-// Empty for Term V — every schedule code has a matching Course Details row. Add an entry here
+// Empty for Term VI — every schedule code has a matching Course Details row. Add an entry here
 // when a term's two tabs disagree (Term IV needed `RTM: 'RM'` for Retail Management).
 export const ABBR_ALIAS: Record<string, string> = {}
 
@@ -175,9 +175,9 @@ export function parseCourseDetails(rows: string[][], layout: 'division' | 'secti
 export function detailKey(code: string, sheetTab: string, layout: 'division' | 'section'): { primary: string; fallback: string } {
   if (layout === 'section') return { primary: `${normAbbr(code)}|${sheetTab}`, fallback: normAbbr(code) }
   // 2nd year: the Course Details tab keys a split course EITHER per section ("GT-A", "GT-B" —
-  // the Term V shape) OR once for the whole course ("GT", sections in their own column — the
-  // Term IV shape). Try the exact code first, then the section-stripped/aliased key, so both
-  // shapes enrich without a code change when the sheet is re-authored next term.
+  // the Term V shape) OR once for the whole course ("CCC", sections in their own column — the
+  // Term IV and Term VI shape). Try the exact code first, then the section-stripped/aliased
+  // key, so both shapes enrich without a code change when the sheet is re-authored next term.
   return { primary: normAbbr(code), fallback: getDetailAbbr(code) }
 }
 
@@ -247,7 +247,7 @@ export function classifyColor(hex: string | null): 'red' | 'green' | 'event' | '
 }
 
 // Resolve a tab title from the sheet's tab list: explicit override → name match → index fallback.
-// Name-matching survives the per-term rename (Term IV → Term V Schedule) with no code change.
+// Name-matching survives the per-term rename (Term V → Term VI Schedule) with no code change.
 function pickTab(titles: string[], explicit: string | undefined, re: RegExp, fallbackIdx: number): string {
   if (explicit && titles.includes(explicit)) return explicit
   if (explicit) return explicit
@@ -384,7 +384,16 @@ function parseScheduleMatrix(
 
   const results: ParsedCourse[] = []
   const skipPattern = /lunch|\bbreak\b|registration|holiday|recess|\btea\b|meeting/i
-  const commonPattern = /exam|mid.?term|end.?term|\bquiz\b|viva/i
+  // Exam wording decides event_kind — these render as exams, not ordinary events.
+  const examPattern = /exam|mid.?term|end.?term|\bquiz\b|viva/i
+  // Non-course activities that still occupy the grid: batch-wide simulations, and MDP/PMWL
+  // programmes that reserve a classroom for a stretch of days. Some terms colour these amber
+  // (so the colour check catches them) and some don't — Term VI doesn't. Matching the wording
+  // too is what stops "PMWL Batch 1 (MDP Auditorium)" from reaching the picker as an elective
+  // with no faculty, credits or area. The schedule grid holds short abbreviations, so these
+  // words never appear in a real course cell.
+  const activityPattern = /\bsimulation\b|\bMDP\b|\bPMWL\b/i
+  const commonPattern = new RegExp(`${examPattern.source}|${activityPattern.source}`, 'i')
   const colState = (r: number, c: number) => classifyColor(format?.[r]?.[c]?.bgColor ?? null)
   const emitted = new Set<string>() // dedup events by name|date
 
@@ -423,7 +432,7 @@ function parseScheduleMatrix(
       const tagRooms = isBlock && covered.length * 2 <= sections.length
       const blockRoom = tagRooms ? covered.map((s) => s.room || s.code).join(', ') : ''
       const displayName = tagRooms ? `${eventName} (${blockRoom})` : eventName
-      const kind: ParsedCourse['event_kind'] = commonPattern.test(eventName) ? 'exam' : 'event'
+      const kind: ParsedCourse['event_kind'] = examPattern.test(eventName) ? 'exam' : 'event'
       const code = displayName.toUpperCase().replace(/[^A-Z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 40) || `EVENT_${rowIdx}`
       for (const d of eventDates(rowIdx, eventMerge, effDate, rows, sectionCols, skipPattern, commonPattern)) {
         const dk = `${code}|${d}`

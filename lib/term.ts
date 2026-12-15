@@ -1,14 +1,15 @@
-// The current term's calendar window — Term V, PGP 29 / FIN 06 / LSM 06 (AY 2026-27).
+// The current term's calendar window — Term VI, PGP 29 / FIN 06 / LSM 06 (AY 2026-27).
 //
 // This is the ONE place the term's dates live. The Home page builds its day-selector rail from
 // TERM_DATES, so a stale window here leaves Home stranded in the previous term even though the
 // schedule page (which derives its week from today's date) has already moved on.
 //
 // CHANGE THESE TWO LINES EACH TERM, alongside the sheet id — see the term-rollover checklist.
-// TERM_START is the first day the schedule sheet carries (Term V opens with the 4-5 Sep
+// TERM_START is the first day the schedule sheet carries (Term VI opens with the 29-30 Dec
 // registration weekend); TERM_END is its last, the final end-term examination day.
-export const TERM_START = '2026-09-04'
-export const TERM_END = '2026-12-03'
+// NOTE: Term VI straddles the new year — it ends in 2027, so the two differ in year.
+export const TERM_START = '2026-12-29'
+export const TERM_END = '2027-03-19'
 
 // Local-timezone ISO date. Deliberately NOT toISOString() — that converts to UTC and shifts the
 // date by a day for anyone east of Greenwich, which is everyone using this app.

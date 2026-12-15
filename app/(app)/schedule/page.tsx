@@ -13,7 +13,7 @@ import { CANONICAL_SLOTS, SLOT_END } from '@/lib/free-time'
 import { EXAM_NOTE, isEndTermExam, isMyExam } from '@/lib/exams'
 import type { Course } from '@/lib/types'
 
-const SHEET_ID = process.env.NEXT_PUBLIC_SHEET_ID ?? '1QKqsiD6vPSXNLZOAH1p9sBA_LX8wvDyr8pC7oAw0hro'
+const SHEET_ID = process.env.NEXT_PUBLIC_SHEET_ID ?? '1_LZAl_9XN_rNcfENVXN5H0wZbChEwry7TidrhEJHua8'
 
 // Avoids threading attendance/notes/open through every nested grid component.
 const DetailCtx = createContext<{

@@ -120,6 +120,59 @@ describe('parseSheetRows — schedule matrix', () => {
     expect(events[0].room).toBe('E2')
   })
 
+  // Regression (Term VI): the sheet stopped colouring its MDP/PMWL and simulation blocks amber.
+  // With only the colour check they parsed as ordinary CLASSES, so "PMWL Batch 1 (MDP Auditorium)"
+  // and "PGP-29 INTEGRATIVE BUSINESS SIMULATION" reached the elective picker with no faculty,
+  // credits or area. They are batch-wide activities, never something a student picks.
+  it('treats UNCOLOURED MDP / PMWL / simulation blocks as common events, not classes', () => {
+    const body = [
+      ['Monday, 4 January, 2027', '09.15-10.30', 'BG', 'SS', 'PEEF (FIN)', 'LSM-06 INTEGRATIVE SIMULATION'],
+      ['Tuesday, 5 January, 2027', '10.45-12.00', 'PMWL Batch 1 (MDP Auditorium)', 'DAR', 'ECA (FIN)', ''],
+      ['Wednesday, 6 January, 2027', '09.15-10.30', 'PGP-29 INTEGRATIVE BUSINESS SIMULATION', '', '', ''],
+    ]
+    // No format rows at all — exactly the Term VI case. Each block carries its own merge
+    // confined to ONE section column, as the live sheet does; that is what keeps the rest of
+    // the row's classes parsing instead of the row reading as a whole-batch banner.
+    // (Header is 2 rows, so body row N is sheet row N+2. Section cols: D1=2 D2=3 E1=4 E2=5.)
+    const merges: SheetMerge[] = [
+      { startRow: 2, endRow: 3, startCol: 5, endCol: 6 }, // LSM simulation → E2
+      { startRow: 3, endRow: 4, startCol: 2, endCol: 3 }, // PMWL Batch 1   → D1
+      { startRow: 4, endRow: 5, startCol: 2, endCol: 3 }, // PGP-29 sim     → D1
+    ]
+    const parsed = parseSheetRows(buildSheet(body).sheet1, { merges })
+
+    const classes = parsed.filter((r) => !r.is_common).map((r) => r.course_code).sort()
+    expect(classes).toEqual(['BG', 'DAR', 'ECA (FIN)', 'PEEF (FIN)', 'SS'])
+
+    const events = parsed.filter((r) => r.is_common)
+    const names = events.map((e) => e.course_name)
+    expect(names.some((n) => /LSM-06 INTEGRATIVE SIMULATION/.test(n))).toBe(true)
+    expect(names.some((n) => /PMWL Batch 1/.test(n))).toBe(true)
+    expect(names.some((n) => /PGP-29 INTEGRATIVE BUSINESS SIMULATION/.test(n))).toBe(true)
+    // They are events, NOT exams — only exam wording may claim that kind.
+    expect(events.every((e) => e.event_kind === 'event')).toBe(true)
+    expect(events.every((e) => e.sheet_tab === 'COMMON')).toBe(true)
+  })
+
+  it('still marks genuine exam wording as an exam, not a plain event', () => {
+    const body = [['Sunday, 14 March, 2027', '', 'END TERM EXAMINATION', '', '', '']]
+    const parsed = parseSheetRows(buildSheet(body).sheet1).filter((r) => r.is_common)
+    expect(parsed).toHaveLength(1)
+    expect(parsed[0].event_kind).toBe('exam')
+  })
+
+  // The activity wording must not swallow real courses. The grid holds short abbreviations, so
+  // these words cannot appear in a course cell — this pins that assumption.
+  it('does not mistake a real Term VI course code for an activity block', () => {
+    const body = [
+      ['Monday, 4 January, 2027', '09.15-10.30', 'AIS', 'MME', 'EIL (FIN-Core)', 'STA-A'],
+      ['Monday, 4 January, 2027', '10.45-12.00', 'CSGP-B', 'PPBM', 'SBRA (FIN)', 'CCC-A'],
+    ]
+    const parsed = parseSheetRows(buildSheet(body).sheet1)
+    expect(parsed.filter((r) => r.is_common)).toHaveLength(0)
+    expect(parsed.filter((r) => !r.is_common)).toHaveLength(8)
+  })
+
   // Regression: a Quizzes banner row that sits INSIDE another block's row range must take its
   // dates from its OWN merge, not the enclosing block's (which spans more days).
   it('an event banner inside a column block’s row range keeps its own dates', () => {
@@ -281,19 +334,37 @@ describe('parseCourseDetails — section layout (faculty per section group)', ()
 
 describe('getArea — programme qualifiers take priority over base-abbr map', () => {
   it('routes FIN/LSM core & elective by qualifier, not base abbreviation', () => {
-    expect(getArea('IF (FIN-Core)')).toBe('FIN Core')   // not FAC (IF→FAC in AREA_MAP)
-    expect(getArea('AL (LSM-Core)')).toBe('LSM Core')
-    expect(getArea('FS (LSM)')).toBe('LSM Elective')    // not HLAM (FS→HLAM in AREA_MAP)
-    expect(getArea('GT (FIN)')).toBe('FIN Elective')
+    expect(getArea('EIL (FIN-Core)')).toBe('FIN Core')
+    expect(getArea('ECA (FIN)')).toBe('FIN Elective')   // not FAC (ECA→FAC in AREA_MAP)
+    expect(getArea('SBRA (FIN)')).toBe('FIN Elective')
+    // Term VI offers no LSM courses, but the qualifier routing must keep working for the term
+    // that next does — these are shape assertions, not catalog ones.
+    expect(getArea('XX (LSM-Core)')).toBe('LSM Core')
+    expect(getArea('XX (LSM)')).toBe('LSM Elective')
   })
   it('falls back to the area map for plain electives', () => {
-    expect(getArea('GT-A')).toBe('ECO')
-    expect(getArea('MAJVCG-B')).toBe('SM')
-    expect(getArea('FRA')).toBe('FAC')
+    expect(getArea('BG')).toBe('ECO')
+    expect(getArea('CCC-A')).toBe('OBHR')               // section suffix stripped first
+    expect(getArea('CSGP-B')).toBe('SM')
+    expect(getArea('ECA')).toBe('FAC')
     expect(getArea('SM')).toBe('MM')                    // Strategic Marketing, not the SM area
   })
   it('returns Other for unknown codes', () => {
     expect(getArea('ZZZ-Q')).toBe('Other')
+  })
+
+  // Every code the Term VI schedule tab actually carries must resolve to a real area. A course
+  // missing from AREA_MAP silently lands in "Other" at the bottom of the picker, which is how a
+  // rollover goes half-done without anything failing.
+  it('covers every course code in the Term VI schedule', () => {
+    const TERM_VI_CODES = [
+      'AIS', 'BG', 'CCC-A', 'CCC-B', 'CSGP-A', 'CSGP-B', 'DAR', 'DPI', 'ECA', 'ECA (FIN)',
+      'EIL (FIN-Core)', 'ENV', 'MME', 'PEEF (FIN)', 'PPA', 'PPBM', 'RAI', 'SBRA (FIN)',
+      'SM', 'SS', 'STA-A', 'STA-B',
+    ]
+    for (const code of TERM_VI_CODES) {
+      expect(getArea(code), `${code} fell through to Other`).not.toBe('Other')
+    }
   })
 })
 
@@ -305,12 +376,12 @@ describe('getBaseAbbr / getDetailAbbr — cross-sheet matching', () => {
     expect(getBaseAbbr('CV (FIN-Core)')).toBe('CV')
   })
   it('normalises Sheet-2 lookup keys (spacing, section, alias)', () => {
-    expect(getDetailAbbr('IF (FIN-Core)')).toBe('IF(FIN-CORE)')
-    expect(getDetailAbbr('IF(FIN-Core)')).toBe('IF(FIN-CORE)')    // missing space
+    expect(getDetailAbbr('EIL (FIN-Core)')).toBe('EIL(FIN-CORE)')
+    expect(getDetailAbbr('EIL(FIN-Core)')).toBe('EIL(FIN-CORE)')  // missing space
     expect(getDetailAbbr('DS-A (LSM-Core)')).toBe('DS(LSM-CORE)') // section stripped
-    expect(getDetailAbbr('GT-B')).toBe('GT')
-    // ABBR_ALIAS is empty for Term V — an un-aliased code passes through untouched.
-    expect(getDetailAbbr('MAJVCG-A')).toBe('MAJVCG')
+    expect(getDetailAbbr('STA-B')).toBe('STA')
+    // ABBR_ALIAS is empty for Term VI — an un-aliased code passes through untouched.
+    expect(getDetailAbbr('CSGP-A')).toBe('CSGP')
   })
 })
 
@@ -359,9 +430,10 @@ describe('parseCourseDetails — Sheet-2 enrichment lookup', () => {
   })
 })
 
-// The Term V Course Details tab lists a split course once PER SECTION ("GT-A", "GT-B"), where
-// Term IV listed it once ("GT") with the sections in their own column. detailKey has to resolve
-// both shapes or every -A/-B course loses its name, faculty and credits.
+// The Course Details tab changes shape between terms. Term V listed a split course once PER
+// SECTION ("GT-A", "GT-B"); Term IV and Term VI list it once ("CCC") with the sections in their
+// own column. detailKey has to resolve both or every split course loses its name, faculty and
+// credits — which is why it tries the exact code first and the section-stripped key second.
 describe('parseCourseDetails — division layout, per-section abbr rows (Term V shape)', () => {
   const sheet2 = [
     ['PGP 29/FIN 06/LSM 06 Term V'],
@@ -398,6 +470,39 @@ describe('parseCourseDetails — division layout, per-section abbr rows (Term V 
     const { primary, fallback } = detailKey('GT-A', 'PGP-29 D1', 'division')
     expect(t4.get(primary)).toBeUndefined()
     expect(t4.get(fallback)?.name).toBe('Game Theory')
+  })
+})
+
+// Term VI's real tab: a "Section" column carrying "A"/"AB"/"B", an Abbr WITHOUT the suffix, and
+// the faculty column headed "Professor" rather than "Faculty".
+describe('parseCourseDetails — division layout, Term VI tab shape', () => {
+  const sheet2 = [
+    ['Programme', 'Abbr', 'Course Name', 'Section', 'Credits', 'Professor'],
+    ['PGP', 'BG', 'Business and Government', 'A', '3.0', 'Prof. Shubhasis Dey'],
+    ['PGP', 'CCC', 'Cross Cultural Communication', 'AB', '3.0', 'Prof. Deepa Sethi'],
+    ['PGP', 'STA', 'Story Telling Artistry', 'AB', '3.0', 'Prof. Nivedhitha K.S'],
+    ['PGPFIN', 'EIL (FIN-Core)', 'Emotional Intelligence and Leadership (FIN-Core)', 'A', '3.0', 'Prof. Priya Nair Rajeev'],
+    ['PGPFIN', 'ECA (FIN)', 'Economics of Cryptoassets', 'A', '3.0', 'Prof. Qambar Abidi'],
+  ]
+  const map = parseCourseDetails(sheet2, 'division')
+  const lookup = (code: string) => {
+    const { primary, fallback } = detailKey(code, 'PGP-29 D1', 'division')
+    return map.get(primary) ?? map.get(fallback)
+  }
+
+  it('reads the "Professor" column as the faculty', () => {
+    expect(lookup('BG')?.faculty).toBe('Prof. Shubhasis Dey')
+    expect(lookup('BG')?.credits).toBe('3.0')
+  })
+  it('resolves a split course whose Abbr carries no section suffix', () => {
+    expect(lookup('CCC-A')?.name).toBe('Cross Cultural Communication')
+    expect(lookup('CCC-B')?.name).toBe('Cross Cultural Communication')
+    expect(lookup('STA-A')?.faculty).toBe('Prof. Nivedhitha K.S')
+    expect(lookup('STA-B')?.faculty).toBe('Prof. Nivedhitha K.S')
+  })
+  it('resolves the programme-qualified FIN codes', () => {
+    expect(lookup('EIL (FIN-Core)')?.faculty).toBe('Prof. Priya Nair Rajeev')
+    expect(lookup('ECA (FIN)')?.name).toBe('Economics of Cryptoassets')
   })
 })
 
@@ -451,9 +556,9 @@ describe('YMHC venue special-case (one-off admin data fix)', () => {
 
 describe('AREA_MAP sanity', () => {
   it('covers the headline electives', () => {
-    expect(AREA_MAP['GT']).toBe('ECO')
-    expect(AREA_MAP['CSL']).toBe('SM')
-    expect(AREA_MAP['IMC']).toBe('MM')
-    expect(AREA_MAP['AIB']).toBe('IS')
+    expect(AREA_MAP['BG']).toBe('ECO')
+    expect(AREA_MAP['CSGP']).toBe('SM')
+    expect(AREA_MAP['PPBM']).toBe('MM')
+    expect(AREA_MAP['RAI']).toBe('IS')
   })
 })

@@ -41,9 +41,10 @@ export const EXAM_NOTE =
   'Report 5 minutes before the exam starts; you will not be allowed in after the reporting time. ' +
   'Carry your Institute ID card. Exact timings and rooms are as notified by the Programmes Office.'
 
-// No papers published yet for Term V. Term IV’s end-term list (22–31 Aug 2026) was removed when
-// the term closed. When the Programmes Office publishes the Term V schedule, transcribe it here
-// and everything below (rows, badges, Today/Week rendering, the calendar feed) lights up again.
+// No papers published yet for Term VI. Each term's list is removed when the term closes (Term IV's
+// ran 22–31 Aug 2026; Term V published none). When the Programmes Office publishes the Term VI
+// schedule — the sheet banners it from 14 Mar 2027 — transcribe it here and everything below
+// (rows, badges, Today/Week rendering, the calendar feed) lights up again.
 export const EXAM_SCHEDULE: ExamEntry[] = []
 
 const WEEKDAYS = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT']
